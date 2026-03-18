@@ -85,7 +85,7 @@ function processWorkersFrame(ctx, W, H, poses, objects, faces) {
 
     trackedWorkersList.forEach(ew => {
       const dist = Math.hypot(ew.cx - cw.cx, ew.cy - cw.cy);
-      if (dist < 200 && dist < bestDist) { bestDist = dist; bestMatch = ew; }
+      if (dist < 120 && dist < bestDist) { bestDist = dist; bestMatch = ew; }
     });
 
     let worker;
@@ -114,35 +114,50 @@ function processWorkersFrame(ctx, W, H, poses, objects, faces) {
       }
     }
 
-    // Safety gear check (Helmet & Vest)
+    // PPE Hardening (Proxy Detections)
     worker.helmet = false;
     worker.vest = false;
+    worker.goggles = false;
+    worker.mask = false;
+    worker.gloves = false;
 
-    // Check points
     try {
       if (W > 0 && H > 0) {
-        // Helmet (Above center)
+        // Helmet/Vest Heuristics
         const hX = worker.cx, hY = worker.minY + 20;
         if (hX > 10 && hY > 10 && hX < W - 10 && hY < H - 10) {
           const px = ctx.getImageData(hX - 5, hY - 5, 10, 10).data;
           for (let i = 0; i < px.length; i += 4) if (isSafetyColor(px[i], px[i + 1], px[i + 2])) { worker.helmet = true; break; }
         }
-        // Vest (Below center)
         const vX = worker.cx, vY = worker.cy + (worker.h * 0.2);
         if (vX > 10 && vY > 10 && vX < W - 10 && vY < H - 10) {
           const px = ctx.getImageData(vX - 10, vY - 10, 20, 20).data;
           for (let i = 0; i < px.length; i += 4) if (isSafetyColor(px[i], px[i + 1], px[i + 2])) { worker.vest = true; break; }
         }
+
+        // COCO PPE Proxies
+        objects.forEach(obj => {
+           const [oX, oY, oW, oH] = obj.bbox;
+           const opX = oX + oW/2, opY = oY + oH/2;
+           if (opX > worker.minX && opX < worker.maxX && opY > worker.minY && opY < worker.maxY) {
+              if (obj.class === 'sports ball') worker.goggles = true;
+              if (obj.class === 'cup')         worker.mask = true;
+              if (obj.class === 'bottle')      worker.gloves = true;
+           }
+        });
       }
     } catch (e) { }
 
     const hazardItems = [];
-    if (!worker.helmet) hazardItems.push('No Helmet');
-    if (!worker.vest) hazardItems.push('No Vest');
-    if (worker.phone) hazardItems.push('Phone Usage');
-    if (worker.fatigue) hazardItems.push('Extreme Fatigue');
-    if (isFalling) hazardItems.push('Man Down');
-    if (sosGesture) hazardItems.push('SOS GESTURE');
+    if (!worker.helmet) hazardItems.push('Helmet');
+    if (!worker.vest) hazardItems.push('Vest');
+    if (!worker.goggles) hazardItems.push('Goggles');
+    if (!worker.mask) hazardItems.push('Mask');
+    if (!worker.gloves) hazardItems.push('Gloves');
+    if (worker.phone) hazardItems.push('Phone');
+    if (worker.fatigue) hazardItems.push('Fatigue');
+    if (isFalling) hazardItems.push('Fall');
+    if (sosGesture) hazardItems.push('SOS');
 
     let totalRisk = (hazardItems.length * 15);
     if (isFalling || sosGesture) totalRisk = 100;
@@ -248,7 +263,7 @@ const Monitoring = () => {
 
       log('Loading MediaPipe Face Model...', 'system');
       faceDetector = await faceLib.createDetector(faceLib.SupportedModels.MediaPipeFaceDetector, {
-        runtime: 'tfjs', maxFaces: 1
+        runtime: 'tfjs', maxFaces: 5
       });
 
       log('Loading COCO-SSD Object Model...', 'system');
@@ -289,9 +304,9 @@ const Monitoring = () => {
       await video.play();
       log('Camera active. Resolving stream...', 'success');
 
-      // Sync canvas
-      const canvas = canvasRef.current;
-      if (canvas) {
+      const video = videoRef.current;
+      if (video) {
+        console.log("Hardware Stream Initialized:", video.videoWidth, "x", video.videoHeight);
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
       }
@@ -616,10 +631,24 @@ function drawHUD(ctx, W, H, workers, objects) {
 
   // Render Worker Bounding Boxes & HUD Panels
   workers.forEach(w => {
-    // 2. Worker Box & HUD
+    // 2. Bounding Box & HUD (WITH GLOW)
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = w.color;
     ctx.strokeStyle = w.color;
     ctx.lineWidth = 3;
-    ctx.strokeRect(w.minX - 10, w.minY - 20, w.w + 20, w.h + 40);
+    ctx.strokeRect(
+       Math.max(0, w.minX - 10),
+       Math.max(0, w.minY - 20),
+       Math.min(W, w.w + 20),
+       Math.min(H, w.h + 40)
+    );
+    ctx.shadowBlur = 0; // reset
+
+    // Debug Dot
+    ctx.fillStyle = "red";
+    ctx.beginPath();
+    ctx.arc(w.cx, w.cy, 5, 0, 2 * Math.PI);
+    ctx.fill();
 
     // Floating Panel - HIGH FIDELITY
     const pX = w.maxX + 15;
@@ -632,9 +661,13 @@ function drawHUD(ctx, W, H, workers, objects) {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(pX, pY, pW, pH);
 
+    ctx.fillStyle = w.color;
+    ctx.font = 'bold 14px Arial';
+    ctx.fillText(`${w.id}`, w.minX, w.minY - 30);
+
     ctx.fillStyle = 'white';
     ctx.font = 'bold 13px "Inter", sans-serif';
-    ctx.fillText(`ID: ${w.id}`, pX + 12, pY + 22);
+    ctx.fillText(`STATUS:`, pX + 12, pY + 22);
 
     const drawPpe = (label, ok, icon, y) => {
       ctx.fillStyle = 'rgba(255,255,255,0.7)';
